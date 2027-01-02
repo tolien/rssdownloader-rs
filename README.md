@@ -14,19 +14,28 @@ within a directory called .rssdownloader-rs in your home directory, i.e.:
 
 An example config file would look like this:
 
-```
-download_dir=/opt/podcasts
+```toml
+download_dir = "/opt/podcasts"
 refresh_interval_mins = 30
 
 [feeds]
   [feeds.feed_name]
-  feed_url="http://url.to.podcast/stuff_and_things.html"
+  feedurl = "http://url.to.podcast/stuff_and_things.html"
   download_regex_list = [
     '.'
   ]
+
+  [feeds.news]
+  feedurl = "https://example.com/news.xml"
+  download_dir = "/opt/podcasts/news"
+  download_regex_list = ['.']
 ```
 
-This is going to scan an RSS feed every 30 minutes and save anything which matches the regex to /opt/podcasts.
+This scans both feeds every 30 minutes. Matches from `feed_name` go to the required global
+`download_dir` (`/opt/podcasts`). The optional `download_dir` in `[feeds.news]` overrides it
+for that feed only. Use a non-empty string for each directory. Relative paths are resolved
+from the working directory, not appended to the global path. Missing directories are
+created on download.
 
 If refresh_interval_mins is not set, the default is 12 hours.
 

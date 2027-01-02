@@ -111,7 +111,7 @@ fn handle_feed(feed: &FeedConfig, client: &Client, config: &Config) {
 
             info!("Matched title: {title:?}");
             debug!("url: {item_url:?}");
-            let fetch_result = fetch_item(item_url, client, &config.global_download_dir);
+            let fetch_result = fetch_item(item_url, client, config.download_dir_for(feed));
             if fetch_result.is_ok() {
                 saved_state.save(&fetched_item).unwrap_or_else(|err| {
                     error!("Failed to save state: {err:?}");
@@ -166,11 +166,8 @@ fn fetch_item(
             }
             debug!("Using filename: {filename:?}");
         }
-        let mut dest = PathBuf::from(destination_dir);
-        if !dest.exists() {
-            fs::create_dir(&dest)?;
-        }
-        dest.push(filename);
+        fs::create_dir_all(destination_dir)?;
+        let dest = destination_dir.join(filename);
         if dest.exists() {
             info!("Not overwriting existing item");
         } else {

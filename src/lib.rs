@@ -3,15 +3,24 @@ use std::fs;
 use regex::Regex;
 use regex::RegexSet;
 use rusqlite::{params, Connection};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use toml::Table;
 #[macro_use]
 extern crate log;
 
+fn parse_download_dir(value: &toml::Value) -> Result<PathBuf, &'static str> {
+    value
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or("download_dir must be a non-empty string")
+}
+
 pub struct FeedConfig {
     pub name: String,
     pub url: String,
+    pub download_dir: Option<PathBuf>,
     pub global_include_filter: Option<Regex>,
     pub global_exclude_filter: Option<Regex>,
     pub download_filter: RegexSet,
@@ -66,6 +75,10 @@ impl FeedConfig {
         Ok(Self {
             name: String::from(name),
             url: String::from(url),
+            download_dir: values
+                .get("download_dir")
+                .map(parse_download_dir)
+                .transpose()?,
             global_include_filter: feed_filter,
             global_exclude_filter: feed_skip_filter,
             download_filter: regex_set,
@@ -83,6 +96,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// Use the feed's directory when specified, otherwise the global directory.
+    pub fn download_dir_for<'a>(&'a self, feed: &'a FeedConfig) -> &'a Path {
+        feed.download_dir
+            .as_deref()
+            .unwrap_or(&self.global_download_dir)
+    }
+
     pub fn new(path_to_config: Option<PathBuf>) -> Result<Self, &'static str> {
         let config_path = path_to_config.unwrap_or_else(|| {
                 let working_dir = dirs::home_dir().unwrap().join(".rssdownloader-rs");
@@ -127,16 +147,15 @@ impl Config {
                     );
                     feed_objects.push(feed_obj);
                 } else if let Some(error) = feed_obj_result.err() {
-                    error!("Error parsing config: {error}");
+                    error!("Error parsing feed {feed}: {error}");
                 }
             }
         }
 
-        let download_dir_result = values.get("download_dir");
-        if download_dir_result.is_none() {
-            return Err("Download directory must be specified");
-        }
-        let download_dir = download_dir_result.unwrap().as_str().unwrap();
+        let download_dir = values
+            .get("download_dir")
+            .ok_or("Download directory must be specified")
+            .and_then(parse_download_dir)?;
 
         let mut sleep_interval = Duration::new(12 * 60 * 60, 0);
         if let Some(sleep_value) = values.get("refresh_interval_mins") {
@@ -168,7 +187,7 @@ impl Config {
         }
 
         Ok(Self {
-            global_download_dir: PathBuf::from(download_dir),
+            global_download_dir: download_dir,
             refresh_interval: sleep_interval,
             feeds: feed_objects,
             log_file_path,
@@ -258,6 +277,7 @@ impl SavedState {
 mod tests {
     use super::Config;
 
+    use std::path::Path;
     use std::time::Duration;
 
     #[test]
@@ -272,6 +292,57 @@ mod tests {
 
         result = Config::construct_from_string("download_dir = \"/home/user/download\"\n\n");
         assert_eq!(result.err(), Some("Feed list not found"));
+    }
+
+    #[test]
+    fn feed_directory_replaces_the_default_only_for_that_feed() {
+        let config = Config::construct_from_string(
+            r#"
+            download_dir = "shared"
+            [feeds.news]
+            feedurl = "https://example.com/a"
+            download_dir = "podcasts/daily news"
+            [feeds.talk]
+            feedurl = "https://example.com/b"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.feeds.len(), 2);
+        for feed in &config.feeds {
+            let expected = match feed.name.as_str() {
+                "news" => "podcasts/daily news",
+                "talk" => "shared",
+                other => panic!("Unexpected feed: {}", other),
+            };
+            assert_eq!(config.download_dir_for(feed), Path::new(expected));
+        }
+    }
+
+    #[test]
+    fn global_directory_is_required_and_must_be_a_non_empty_string() {
+        for setting in ["", "download_dir = 1", "download_dir = \"\""] {
+            assert!(Config::construct_from_string(&format!("{}\n[feeds]", setting)).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_feed_directories_do_not_fall_back_to_the_global_directory() {
+        let config = Config::construct_from_string(
+            r#"
+            download_dir = "shared"
+            [feeds.valid]
+            feedurl = "https://example.com/a"
+            [feeds.empty]
+            feedurl = "https://example.com/b"
+            download_dir = ""
+            [feeds.numeric]
+            feedurl = "https://example.com/c"
+            download_dir = 42
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.feeds.len(), 1);
+        assert_eq!(config.feeds[0].name, "valid");
     }
 
     #[test]
